@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Latte</string>
+    <string name="settings_name">Latte Settings</string>
+    <string name="badges_service">Latte notification badges</string>
+</resources>
