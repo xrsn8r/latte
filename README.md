@@ -16,6 +16,16 @@ blur (the gaussian "material" look from iOS 7–18), not Liquid Glass.
   <img src="docs/screenshots/settings.png" width="200" alt="Settings">
 </p>
 
+## Download
+
+Grab the latest **`latte-x.y.z.apk`** from the [Releases page](../../releases/latest), open it on
+your phone and allow installs from your browser if Android asks. Then press Home and choose
+**Latte**. It runs on Android 8.0 or newer, and the blur needs Android 12 or newer.
+
+Every release is signed with the same key, so newer versions install over older ones without
+losing your layout. Each release also lists a `.sha256` checksum and the signing certificate's
+fingerprint.
+
 ## Features
 
 **Home screen**
@@ -99,8 +109,52 @@ You need JDK 17 or newer and the Android SDK (platform 36).
 After installing, press Home and choose **Latte**, or open *Latte Settings* and tap
 **Set as Default Home App**.
 
-`assembleRelease` produces a minified APK signed with the debug key. Swap in your own signing
-config before you distribute it.
+Locally, `assembleRelease` produces a minified APK signed with the debug key. Builds that are
+actually distributed come from CI, as described below.
+
+## Releasing
+
+Two GitHub Actions workflows live in `.github/workflows/`:
+
+- **CI** (`ci.yml`) runs on every push and pull request. It runs the unit tests, lint and a debug
+  build, and attaches `app-debug.apk` to the run as an artifact.
+- **Release** (`release.yml`) runs when you push a `v*` tag. It builds a minified APK, signs it with
+  your release key, checks the signature, and publishes `latte-<version>.apk` plus a checksum on
+  the Releases page.
+
+### One-time setup: the signing key
+
+Run this on your own computer (it needs a JDK; the GitHub CLI is optional):
+
+```bash
+scripts/create-signing-key.sh
+```
+
+The script creates `latte-release.jks`. If `gh` is signed in, it uploads the key to the repository
+as Actions secrets. Otherwise it prints the four secrets to add under **Settings → Secrets and
+variables → Actions**:
+
+| Secret | Value |
+| --- | --- |
+| `LATTE_KEYSTORE_BASE64` | `base64 < latte-release.jks \| tr -d '\n'` |
+| `LATTE_KEYSTORE_PASSWORD` | the password you chose |
+| `LATTE_KEY_ALIAS` | `latte` |
+| `LATTE_KEY_PASSWORD` | the same password |
+
+Back up `latte-release.jks` and its password, for example in a password manager. Android only
+installs an update if it's signed with the same key, so if you lose the key, existing users have to
+uninstall Latte before they can install a new version.
+
+### Cutting a release
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The version name comes from the tag. The version code is computed as
+`major×1,000,000 + minor×1,000 + patch`, so every newer tag installs as an upgrade. Tags with a
+suffix, such as `v0.2.0-beta.1`, are published as pre-releases.
 
 ### Screenshots
 

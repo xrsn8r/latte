@@ -5,6 +5,10 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// Release signing comes from the environment (set by CI from repository secrets).
+// Without it, release builds fall back to the debug key so local `assembleRelease` still works.
+val releaseKeystore: String? = System.getenv("LATTE_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "app.latte"
     compileSdk = 36
@@ -13,8 +17,22 @@ android {
         applicationId = "app.latte"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI passes these from the git tag (v1.2.3 -> 1.2.3 / 10203).
+        versionCode = (project.findProperty("latte.versionCode") as String?)?.toInt() ?: 1
+        versionName = (project.findProperty("latte.versionName") as String?) ?: "0.1.0-dev"
+    }
+
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("LATTE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("LATTE_KEY_ALIAS")
+                keyPassword = System.getenv("LATTE_KEY_PASSWORD")
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
@@ -22,10 +40,14 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key so `assembleRelease` produces an installable APK out of the box.
-            // Swap in your own signing config before distributing.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
+    }
+
+    dependenciesInfo {
+        // Google-encrypted dependency metadata is only useful on Play; keep sideloaded APKs clean.
+        includeInApk = false
+        includeInBundle = false
     }
 
     compileOptions {

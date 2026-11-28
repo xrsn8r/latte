@@ -1,0 +1,110 @@
+name: Release
+
+# Push a tag like v0.1.0 (or v0.2.0-beta.1 for a pre-release) to build a signed APK
+# and publish it on the repository's Releases page.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LATTE_KEYSTORE_BASE64: ${{ secrets.LATTE_KEYSTORE_BASE64 }}
+      LATTE_KEYSTORE_PASSWORD: ${{ secrets.LATTE_KEYSTORE_PASSWORD }}
+      LATTE_KEY_ALIAS: ${{ secrets.LATTE_KEY_ALIAS }}
+      LATTE_KEY_PASSWORD: ${{ secrets.LATTE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out version from tag
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Tag '$tag' must look like v1.2.3 or v1.2.3-beta.1"
+            exit 1
+          fi
+          major=${BASH_REMATCH[1]}; minor=${BASH_REMATCH[2]}; patch=${BASH_REMATCH[3]}
+          if (( minor > 999 || patch > 999 )); then echo "::error::minor/patch must be < 1000"; exit 1; fi
+          name="${tag#v}"
+          code=$(( major * 1000000 + minor * 1000 + patch ))
+          prerelease=false; [[ -n "${BASH_REMATCH[4]}" ]] && prerelease=true
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Version $name (code $code), prerelease=$prerelease"
+
+      - name: Check signing secrets
+        run: |
+          missing=()
+          for s in LATTE_KEYSTORE_BASE64 LATTE_KEYSTORE_PASSWORD LATTE_KEY_ALIAS LATTE_KEY_PASSWORD; do
+            [[ -z "${!s}" ]] && missing+=("$s")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Missing repository secrets: ${missing[*]}. See 'Releasing' in README.md."
+            exit 1
+          fi
+
+      - name: Restore keystore
+        run: |
+          echo "$LATTE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/latte-release.jks"
+          echo "LATTE_KEYSTORE_FILE=$RUNNER_TEMP/latte-release.jks" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Test and build signed release
+        run: >
+          ./gradlew --no-configuration-cache testDebugUnitTest assembleRelease
+          -Platte.versionName=${{ steps.version.outputs.name }}
+          -Platte.versionCode=${{ steps.version.outputs.code }}
+
+      - name: Verify signature and package
+        id: package
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          src=app/build/outputs/apk/release/app-release.apk
+          "$apksigner" verify --verbose --print-certs "$src" | tee signature.txt
+          if grep -q "CN=Android Debug" signature.txt; then
+            echo "::error::Release APK is signed with the debug key"; exit 1
+          fi
+          out="latte-${{ steps.version.outputs.name }}.apk"
+          cp "$src" "$out"
+          sha256sum "$out" > "$out.sha256"
+          cert=$(grep -m1 "certificate SHA-256 digest" signature.txt | awk '{print $NF}')
+          echo "apk=$out" >> "$GITHUB_OUTPUT"
+          echo "cert=$cert" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="${{ steps.package.outputs.apk }}"
+          cat > notes.md <<NOTES
+          ### Install
+          1. Download **$apk** below on your Android phone (Android 8.0+; blur needs Android 12+).
+          2. Open it and allow installing from your browser or file manager if asked.
+          3. Press Home and choose **Latte**, or open *Latte Settings* → **Set as Default Home App**.
+
+          Signing certificate SHA-256: \`${{ steps.package.outputs.cert }}\`
+          NOTES
+          flags=(--title "Latte ${{ steps.version.outputs.name }}" --notes-file notes.md --generate-notes --verify-tag)
+          [[ "${{ steps.version.outputs.prerelease }}" == "true" ]] && flags+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" "${flags[@]}"
+
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/latte-release.jks"

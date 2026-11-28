@@ -6,3 +6,7 @@ build/
 .DS_Store
 .kotlin/
 captures/
+
+# Signing keys never belong in the repo
+*.jks
+*.keystore
